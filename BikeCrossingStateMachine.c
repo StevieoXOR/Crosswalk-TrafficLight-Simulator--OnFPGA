@@ -46,6 +46,7 @@ unsigned int getBit(unsigned int *value, const unsigned int bitIdx){
 
 
 
+
 // All4LEDsGreen = 010 010 010 010 -> 0100_1001_0010 = 0x492
 // All4LEDsRed = 100 100 100 100 -> 1001_0010_0100 = 0x924
 //
@@ -236,6 +237,40 @@ unsigned runStateTransitionAssertions(struct TrafficController* trafficControlle
 
 
 
+// Does NOT print a newline.
+void printLowest4Bits(const unsigned int byt){
+	unsigned char arr[5];
+	for(int i=4, j=0;  i>0 && j<4;  --i, ++j)
+		{arr[i-1] = getBit((unsigned int*)(&byt), j)  ?  'X':'_';}
+	arr[4] = '\0';
+	xil_printf("%s", arr);
+}
+
+// Does NOT print a newline.
+void printLowest8Bits(const unsigned int byt){
+	// unsigned char i7, i6, i5, i4, i3, i2, i1, i0;
+	// i7 = getBit((unsigned int*)(&byt), 7)  ?  'X':'_';
+	// i6 = getBit((unsigned int*)(&byt), 6)  ?  'X':'_';
+	// // ...
+	// xil_printf("%d%d%d%d%d%d%d%d", i7, i6, i5, i4, i3, i2, i1, i0);
+	
+	unsigned char arr[9];
+	for(int i=8, j=0;  i>0 && j<8;  --i, ++j)
+	// Bit-ordering is opposite direction of string's char-ordering, hence using BOTH i and j
+		// X indicates 1 or active.   _ indicates 0 or inactive.
+		{arr[i-1] = getBit((unsigned int*)(&byt), j)  ?  'X':'_';}
+	arr[8] = '\0';	// Always end a string with a NULL byte so the string isn't read infinitely.
+	xil_printf("%s", arr);
+}
+
+// Does NOT print a newline.
+void printFloatTo2Places(const float f){
+	const int wholePart = (int)(f);
+	const int fractionalPart = (int)(f*100) - (( (int)(f) *100)/100)*100;
+	// ^^^ 3.21 -> (321 - (321/100*100)) = (321 - (3*100)) = (321 - 300) = 21
+	xil_printf("%d.%02d", wholePart, fractionalPart);	// 3.21 -> "3", "21"		%0 part is necessary for front-filling some 0s
+}
+
 
 void delay_ms(int ms){
 	for(int i=0; i < 160 * ms;  ++i)
@@ -287,36 +322,78 @@ unsigned int getButtonPushed(){
  * * Small positive int -> Less dimming = Brighter LED.
  * * Slightly negative int -> Even less dimming = Even brighter LED.
  */
-void showDimmedLED(struct TrafficController *trafficController,  unsigned int colorOf4LEDs,  float numSeconds, int dimmingAmount_offset){
+void showDimmedLED(struct TrafficController *trafficController,  unsigned int colorOf4LEDs,  float numSeconds, int dimmingAmount_offset, const char isDaytime){
+	int defaultDimmingAmount = -1;
+	if(isDaytime)
+		{defaultDimmingAmount = 4;}		// Dim less.
+	else{defaultDimmingAmount = 10;}	// Dim more (human persistence of vision means this won't appear as flashing/blinking).
+	
+
+	// Account for certain LEDs naturally being brighter than others (brightness level rankings:  blue > green >> red)
+	int _ms_LEDsSpendOn = 3;
+	// Red isn't darkened because it's the least bright color of RGB.
+	if(colorOf4LEDs==FOUR_LEDs_GREEN){ _ms_LEDsSpendOn -= 1;}
+	if(colorOf4LEDs==FOUR_LEDs_BLUE){  _ms_LEDsSpendOn -= 2;}
+	if(colorOf4LEDs==FOUR_LEDs_WHITE){ _ms_LEDsSpendOn  = 1;}	// White is insanely bright, so turn it on for as short a time as possible.
+	const int ms_LEDsSpendOn = _ms_LEDsSpendOn;
+	if(ms_LEDsSpendOn <= 0){
+		const char* _isDaytime = (isDaytime!=0) ? "TRUE" : "FALSE"; 
+		// xil_printf() DOES NOT SUPPORT OCTAL NOR FLOAT CONVERSIONS.
+		// xil_printf("[ERROR]  showDimmedLED(color=%o, dimAmtOffset=%d, isDaytime=%s):  ms_LEDsSpendOn WAS ZERO. LED NEVER TURNS ON.\r\n\r\n",
+			// colorOf4LEDs, dimmingAmount_offset, _isDaytime);
+		xil_printf("[ERROR]  showDimmedLED(color=octal(%d%d%d%d), dimAmtOffset=%d, isDaytime=%s):\r\n         ms_LEDsSpendOn WAS ZERO OR BELOW (%d).  LED NEVER TURNS ON.\r\n\r\n",
+			(colorOf4LEDs >> 9) & 0x7,
+			(colorOf4LEDs >> 6) & 0x7,
+			(colorOf4LEDs >> 3) & 0x7,
+			colorOf4LEDs & 0x7,
+			dimmingAmount_offset,
+			_isDaytime,
+			ms_LEDsSpendOn);
+	}
+	
 	// Things are too hard to configure if user gets to influence ms_LEDsSpendOn.
 	//   This is why dimmingAmount_offset is *only* applied to the OFF part and not the ON part.
-	const unsigned int ms_LEDsSpendOn = 3;
-	int _ms_LEDsSpendOff = 10+dimmingAmount_offset;
+	int _ms_LEDsSpendOff = defaultDimmingAmount + dimmingAmount_offset;
 	int ms_LEDsSpendOff;
 	
-	// Clip the amount that the user can modify the brightnesses. Ensure timeOff is between 0 and 25
-	const int MIN_MILLIS_SPENT_OFF = 0;
-	const int MAX_MILLIS_SPENT_OFF = 25;
+	// Clip the amount that the user can modify the brightnesses. Ensure timeOff is between 0 and 10
+	const int MIN_MILLIS_SPENT_OFF = 0;	
+	int MAX_MILLIS_SPENT_OFF = -1;	// Garbage initialization value
+	if(isDaytime)
+		{MAX_MILLIS_SPENT_OFF = 5;}		// Dim less.
+	else{MAX_MILLIS_SPENT_OFF = 7;}		// Dim more (human persistence of vision means this won't appear as flashing/blinking).
 	_ms_LEDsSpendOff  =  (_ms_LEDsSpendOff<MIN_MILLIS_SPENT_OFF)  ?  MIN_MILLIS_SPENT_OFF : _ms_LEDsSpendOff;	// max(0,timeOff)
 	 ms_LEDsSpendOff  =  (_ms_LEDsSpendOff>MAX_MILLIS_SPENT_OFF)  ?  MAX_MILLIS_SPENT_OFF : _ms_LEDsSpendOff;	// min(25, timeOff)
 	
-	const char DEBUG = 0;
-	if(  DEBUG
-	  || ms_LEDsSpendOff <= MIN_MILLIS_SPENT_OFF	// The "=" is intentional.
-	  || ms_LEDsSpendOff >= MAX_MILLIS_SPENT_OFF
-	  || dimmingAmount_offset < -10
-	  || dimmingAmount_offset > 15)
-		{xil_printf("showDimmedLED:    ms_LEDsSpendOff={ (10+(offset=%d)) -> (%d) }\r\n", dimmingAmount_offset, ms_LEDsSpendOff);}
+	// COMMENT OUT THE BELOW BLOCK IF YOU ARE EXPERIENCING UNINTENDED FLASHING OF LEDs.
+	//
+	// const char DEBUG = 0;
+	// if(  DEBUG
+	//   || ms_LEDsSpendOff <= MIN_MILLIS_SPENT_OFF	// The "=" (in <=, >=) is intentional.
+	//   || ms_LEDsSpendOff >= MAX_MILLIS_SPENT_OFF
+	//   || dimmingAmount_offset < -10
+	//   || dimmingAmount_offset > 15){
+	// 	if(!DEBUG)
+	// 		{xil_printf("[WARN] ");}
+	// 	xil_printf("Clipping of offset was necessary.  showDimmedLED:    ms_LEDsSpendOff={ (default=%d)+(offset=%d) ->}%d\r\n",
+	// 		defaultDimmingAmount, dimmingAmount_offset, ms_LEDsSpendOff);
+	// }
 	
 	// 1000ms / (3on+10off)  ==>  ~~77
-	const unsigned int multiplierToGetUnitsOfSeconds = 1000/(ms_LEDsSpendOn + ms_LEDsSpendOff);
+	const float multiplierToGetUnitsOfSeconds = (1000.0F/(ms_LEDsSpendOn + ms_LEDsSpendOff)) / 4.5F;	// 4.5 is an experimentally-discovered #. When it's supposed to take 3sec, it took (3*x)sec, hence the division.
+
+	
+	
+	// NOTE: THE "F" AFTER EACH FLOAT (to make it a float, *despite it already being declared a float*) IS COMPLETELY NECESSARY
 	
 	// Ensure that at least one showing/lighting/displaying of LEDs occurs
 	//   if user provides a negative duration for time.
-	if(numSeconds < 0.0)
-		{numSeconds = 1.0/multiplierToGetUnitsOfSeconds;}
+	// Forces numSeconds to be a positive # that is >0.
+	if(numSeconds < 0.0F)
+		{numSeconds = 1.0F/multiplierToGetUnitsOfSeconds;}
 	
-	for(float i=0.0; i < multiplierToGetUnitsOfSeconds * numSeconds; i+=1){
+	// for(float i=0.0F; i < multiplierToGetUnitsOfSeconds * numSeconds; i+=1){
+	for(float i=0.0F; i < (multiplierToGetUnitsOfSeconds/2.0F) * numSeconds; i = i+1.0F){
 		*(trafficController -> rgbData) = colorOf4LEDs;
 		delay_ms(ms_LEDsSpendOn);
 		
@@ -328,8 +405,9 @@ void showDimmedLED(struct TrafficController *trafficController,  unsigned int co
 
 void test__showDimmedLED(struct TrafficController* tc){
 	unsigned int colorData = FOUR_LEDs_RED;
-	const float numSecondsToShowTestedBrightness=1.5, numSecondsToShowReferenceBrightness=0.5;
+	const float numSecondsToShowTestedBrightness=1.5F, numSecondsToShowReferenceBrightness=0.5F;
 	const int DIMMEST_OFFSET = -10;
+	const char IS_DAYTIME = 1, IS_NIGHTTIME = 0;
 	
 	const int arrayLen = 11;
 	// int *dimmingOffsetsToTest = {500, 25, 20, 15, 10, 5, 0, -5, -10 ,-15, -20};	// WILL COMPILE BUT WILL BE WRONG
@@ -340,23 +418,48 @@ void test__showDimmedLED(struct TrafficController* tc){
 	for(int i=0; i<arrayLen; ++i){
 		const int dimmingOffset = dimmingOffsetsToTest[i];
 		xil_printf("test__showDimmedLED:  dimmingOffset = %d\r\n", dimmingOffset);
-		showDimmedLED(tc, colorData, numSecondsToShowTestedBrightness, dimmingOffset);
-		showDimmedLED(tc, colorData, numSecondsToShowReferenceBrightness, DIMMEST_OFFSET);
+		showDimmedLED(tc, colorData, numSecondsToShowTestedBrightness,    dimmingOffset,  IS_DAYTIME);
+		showDimmedLED(tc, colorData, numSecondsToShowReferenceBrightness, DIMMEST_OFFSET, IS_DAYTIME);
+		showDimmedLED(tc, colorData, numSecondsToShowTestedBrightness,    dimmingOffset,  IS_NIGHTTIME);
+		showDimmedLED(tc, colorData, numSecondsToShowReferenceBrightness, DIMMEST_OFFSET, IS_NIGHTTIME);
 	}
 }
 
-void showYellowLEDs(struct TrafficController *trafficController, const float numSeconds){
+void showYellowLEDs(struct TrafficController *trafficController, const float numSeconds, const char isDaytime){
+	// const int wholePart = (int)(numSeconds);
+	// const int fractionalPart = (int)(numSeconds*100) - (( (int)(numSeconds) *100)/100)*100;
+	// // ^^^ 3.21 -> (321 - (321/100*100)) = (321 - (3*100)) = (321 - 300) = 21
+	// xil_printf("showYellowLEDs:  numSeconds = %d.%d\r\n", wholePart, fractionalPart);	// 3.21 -> "3", "21"
+	xil_printf("showYellowLEDs:  numSeconds = ");
+	printFloatTo2Places(numSeconds);
+	xil_printf("\r\n");
+
+	int ms_DIMMING_DURATION = -1;	// Garbage initialization value
+	if(isDaytime)
+		{ms_DIMMING_DURATION = 5;}	// Dim less.
+	else{ms_DIMMING_DURATION = 10;}	// Dim more (human persistence of vision means this won't appear as flashing/blinking).
+    
 	// Since green is seen more strongly by human eye, either reduce amount of green or increase amount of red
 	// Since can't alter amount directly, alter the amount of time each color gets to spend being on.
 	// Ideal ratio for the physical LEDs I have seems to be 3 parts red to 2 parts green
 	//   (as is done below by 1red + 2red+2green).
-	for(float i=0.0; i<77*numSeconds; ++i){	// 1000ms / (1+2+10)  ==>  ~~77
+	
+	// for(float i=0.0F; i<77*numSeconds; ++i){	// 1000ms / (1+2+10)  ==>  ~~77
+	// ^^^ ABOVE LINE HAS ERROR BECAUSE ++i ONLY WORKS FOR intS AND NOT floatS. ALL CODE AFTER THIS LINE IN THIS FUNCTION FAILS TO EXECUTE DUE TO THIS.
+	
+	// for(float i=0.0F; i < 167*numSeconds; i = i+1.0F){	// 1000ms / (1+2+3)  ==>  ~~166.67
+	const float NUM_LOOP_ITERS = ( (1000.0F/(1+2+ms_DIMMING_DURATION))*numSeconds ) / 3.0F;	// 3 is an experimentally-discovered #. When it's supposed to take 3sec, it took 9sec, hence the div3.
+	for(float i=0.0F; i < NUM_LOOP_ITERS; i = i+1.0F){
+		// xil_printf("Wrote color yellow to RGB LEDs. ");
+		// printFloatTo2Places(i);
+		// xil_printf("\r\n");
+		
 		*(trafficController -> rgbData) = FOUR_LEDs_RED;	// Disable green for a bit
 		delay_ms(1);
 		*(trafficController -> rgbData) = FOUR_LEDs_YELLOW;	// Re-enable green for a bit
 		delay_ms(2);
-		*(trafficController -> rgbData) = FOUR_LEDs_OFF;	// Dimming amount.
-		delay_ms(10);
+		*(trafficController -> rgbData) = FOUR_LEDs_OFF;	// For dimming.
+		delay_ms(ms_DIMMING_DURATION);
 	}
 }
 
@@ -387,7 +490,8 @@ void showShortLEDraveTransition(struct TrafficController *trafficController){
 void blinkLEDsOnce(struct TrafficController *trafficController,
 				unsigned colorOf4LEDs,
 				const int numBlinksPerSecond,
-				const int dimmingAmount){
+				const int dimmingAmount,
+				const char isDaytime){
 	const char DEBUG = 0;
 	if(DEBUG){xil_printf("blinkLEDsOnce\r\n");}	// DEBUG for assessing timing accuracy
 	
@@ -402,7 +506,7 @@ void blinkLEDsOnce(struct TrafficController *trafficController,
 	// delay_ms(ms_LEDsSpendOn);
 	//
 	// Dimmed:
-	showDimmedLED(trafficController, colorOf4LEDs, (float)(ms_LEDsSpendOn)/1000.0, dimmingAmount);
+	showDimmedLED(trafficController, colorOf4LEDs, (float)(ms_LEDsSpendOn)/1000.0F, dimmingAmount, isDaytime);
 	
 	if(DEBUG){xil_printf("* LEDs->OFF\r\n\r\n");}
 	*(trafficController -> rgbData) = FOUR_LEDs_OFF;
@@ -414,15 +518,17 @@ void blinkLEDsOnce(struct TrafficController *trafficController,
 
 
 
+// "Uninterruptible" specifically by a button
 void uninterruptiblyBlinkLEDs(struct TrafficController *trafficController,
 							unsigned colorOf4LEDs,
 							const int numTotalSecondsToBlink,
 							const int numBlinksPerSecond,
-							const int dimmingOffset){
+							const int dimmingOffset,
+							const char isDaytime){
 	// If you're wondering why the below loop isn't instead moved into/inside the blinkLEDsOnce() function, it's
 	//    because of polling for whether any buttons are pressed (when in state FLASH_RED_START).
 	for(int i=0; i < numTotalSecondsToBlink; ++i)
-		{blinkLEDsOnce(trafficController, colorOf4LEDs, numBlinksPerSecond, dimmingOffset);}
+		{blinkLEDsOnce(trafficController, colorOf4LEDs, numBlinksPerSecond, dimmingOffset, isDaytime);}
 }
 
 // Function returns TL_COLOR nextState.
@@ -485,25 +591,28 @@ TL_COLOR blinkLEDsUntilButtonPress(struct TrafficController *trafficController,
 	// I now want the LEDs to be dimmable
 	for(int blinkCnt=0; blinkCnt < numTotalSecondsToBlink; ++blinkCnt){
 		// CHANGE/TUNE ME! :)
-		// Arbitrarily-guessed time elapsed: 175 * 1000ms
+		// Arbitrarily-guessed time elapsed: 175 * 1000ms (=175000)
 		// Convert from #blinks/sec  to  numTimesToCheckButtonsPer__LEDs_ON_THEN_OFF__period
-		int numTimesToCheckButtonsPerBlink = 50000/numBlinksPerSecond;
+		int numTimesToCheckButtonsPerBlink = 30000/numBlinksPerSecond;
 		
 		int numTimesCheckedButtons = 0;
 		// Single blink's LEDs_ARE_ON:
 		while(numTimesCheckedButtons++ < numTimesToCheckButtonsPerBlink/2){
 			*(trafficController -> rgbData) = colorOf4LEDs;
+			// CHANGE ME! :D  (only change any/several of the 3 lines below)
 			*(trafficController -> rgbData) = FOUR_LEDs_OFF;	// Dim to 50% power
 			*(trafficController -> rgbData) = FOUR_LEDs_OFF;	// Dim to 33% power (when including the above line)
-			*(trafficController -> rgbData) = FOUR_LEDs_OFF;	// Dim to 25% power (when including the above 2 lines)
+			// *(trafficController -> rgbData) = FOUR_LEDs_OFF;	// Dim to 25% power (when including the above 2 lines)
+			
 			if(atLeastOneButtonIsPushed()){
 				xil_printf("[INFO]   FSM_tick::case%s::blinkLEDsUntilButtonPress::LEDs_ARE_ON:\r\n* Button %d has been pushed.\r\n* Setting nextState = FLASH_RED_START.\r\n\r\n", currState, getButtonPushed());
 				return stateToReturnUponButtonPress;	// return nextState where nextState = FLASH_RED_START;
 			}
 		}
+		*(trafficController -> rgbData) = FOUR_LEDs_OFF;	// This line is just in case *all three* FOUR_LEDS_OFF lines above are commented out. Without this line, there would be no blinking - LEDs would forever be on. 
 	
 		// Single blink's LEDs_ARE_OFF:
-		// *(trafficController -> rgbData) = FOUR_LEDs_OFF;	// Unnecessary due to the single blink's "on" phase ending in a "off" configuration
+		// *(trafficController -> rgbData) = FOUR_LEDs_OFF;	// This line is unnecessary due to the single blink's "on" phase ending in a "off" configuration
 		while(numTimesCheckedButtons++ < numTimesToCheckButtonsPerBlink){
 			if(atLeastOneButtonIsPushed()){
 				xil_printf("[INFO]   FSM_tick::case%s::blinkLEDsUntilButtonPress::LEDs_ARE_OFF:\r\n* Button %d has been pushed.\r\n* Setting nextState = FLASH_RED_START.\r\n\r\n", currState, getButtonPushed());
@@ -536,6 +645,7 @@ int FSM_tick(
 	const int numTotalSecondsToBlink,
 	const int num_onANDoffTogether_BlinksPerSecond,
 	const int dimmingOffset,
+	const char isDaytime,
 	const char SHOW_RAVE_TRANSITIONS,
 	const char DEBUG_FSM,
 	const unsigned DEBUG_LEVEL_TRANSITION_ASSERTIONS
@@ -582,10 +692,10 @@ int FSM_tick(
 				// Un-dimmed:
 				// *(trafficController->rgbData) = FOUR_LEDs_GREEN;
 				// Dimmed:
-				// showDimmedLED(trafficController, FOUR_LEDs_GREEN, 0.05, dimmingOffset);	// 0.05sec == 1/20th of a second.
-				showDimmedLED(trafficController, FOUR_LEDs_GREEN, -1.0, dimmingOffset+10);
+				// showDimmedLED(trafficController, FOUR_LEDs_GREEN, 0.05F, dimmingOffset, isDaytime);	// 0.05sec == 1/20th of a second.
+				showDimmedLED(trafficController, FOUR_LEDs_GREEN, -1.0F, dimmingOffset, isDaytime);
 				// ^^^ To allow buttons to be checked very frequently (high/good user responsiveness),
-				//     you should set this value to be pretty small since checks can only occur *after* showing the LED.
+				//     you should set numSeconds's value to be pretty small since checks can only occur *after* showing the LED.
 			}
 			
 			break;
@@ -613,7 +723,7 @@ int FSM_tick(
 			// delay_ms(4000);
 			//
 			// Dimmed:
-			showDimmedLED(trafficController, FOUR_LEDs_RED, 4.0, dimmingOffset);
+			showDimmedLED(trafficController, FOUR_LEDs_RED, 4.0F, dimmingOffset, isDaytime);
 			
 			nextState = FLASH_RED_END;
 			
@@ -628,7 +738,8 @@ int FSM_tick(
 				FOUR_LEDs_RED,
 				numTotalSecondsToBlink,
 				num_onANDoffTogether_BlinksPerSecond,
-				dimmingOffset);
+				dimmingOffset,
+				isDaytime);
 			nextState = GREEN;
 			break;
 		
@@ -702,6 +813,10 @@ int FSM_tick(
 
 int main(void)
 {
+    xil_printf("[INFO]  Starting program execution.\r\n");
+    xil_printf("[INFO]  DO NOT FORGET TO WRITE FLOAT LITERALS AS  3.21F  RATHER THAN  3.21\r\n        FUNCTIONS WILL SILENTLY FAIL IF YOU FORGET THE \"F\" SUFFIX.\r\n");
+	xil_printf("[INFO]  If you are experiencing flashing LEDs at undesired/unexpected times:\r\n        Please note that every print statement incurs very heavy lag that will cause LEDs to not update quickly.\r\n\r\n");
+    
 	// By using pointers rather than actual values, we don't need to worry about having to use `volatile`, at least in the cases done so far.
 	// Data and tristate register *ptrs* for the 4 green LEDs on the Arty board
 	unsigned *greenLEDsData = GREEN_LEDS_REG;
@@ -733,17 +848,20 @@ int main(void)
 	
 	struct TrafficController trafficController;	// Create new TC object from the pre-defined class/struct.
 
-	// ==== Just for testing/fun. ====
-	// showYellowLEDs(&trafficController, 7.0);	//numSeconds
-	// test__delay_ms(5000);
-	// showDimmedLED(&trafficController, FOUR_LEDs_RED, 7.0, 500);
+	const int IS_DAYTIME = 1, IS_NIGHTTIME = 0;
+	
 
 
 	// CHANGE ME! :)
 	const int numTotalSecondsToBlink = 6;	// Total time summed across all cumulative blinks.
 	const int num_onANDoffTogether_BlinksPerSecond = 1;
 	// const int numTimesPerSecondToCheckWhetherButtonIsPressed = 4;	// No longer necessary :D
-	const int dimmingOffset = 0;	// 0 == Default dimming amount (i.e., some dimming is applied)
+	const int dimmingOffset = 15;
+	// `dimmingOffset`:
+	// * Large positive int -> More dimming = Darker LED.
+	// * Small positive int -> Less dimming = Brighter LED.
+	// * (dimmingOffset=0)  -> Default dimming amount (i.e., some dimming is applied)
+	// * Slightly negative int -> Even less dimming = Even brighter LED.
 	
 	/*  / \                    / \
 	 * / ! \ EPILEPSY WARNING / ! \ 
@@ -755,9 +873,27 @@ int main(void)
 	// CHANGE ME! :)
 	const char SHOW_RAVE_TRANSITIONS = 1;
 	const char DEBUG_FSM = 0;
+	const int isDaytime = IS_DAYTIME;	// Choose either day or night (i.e., choose one of IS_DAYTIME, IS_NIGHTTIME).
 	const unsigned DEBUG_LEVEL_TRANSITION_ASSERTIONS = 1;
 	// ^^^ 0 == noDebugAtAll, 1 == PrintDefiniteErrors, 2 == PrintDefiniteErrorsAndPossibleErrors,
 	//     3+ == maxDebug(PrintDefiniteErrorsAndPossibleErrorsAndNonErrors)
+
+	
+
+	// ==== Just for testing/fun. ====
+    // {
+	xil_printf("\r\n[TEST]  Displaying Yellow LEDs.\r\n");
+	showYellowLEDs(&trafficController, 3.0F, isDaytime);	// duration is in numSeconds.
+    
+	// xil_printf("\r\n[TEST]  This is the time to configure the delay_ms function.\r\n");
+	// test__delay_ms(5000);
+    
+	const int RIDICULOUSLY_LARGE_DIMMING_AMOUNT = 500;
+	xil_printf("\r\n[TEST]  Making LEDs show absurdly high amount of dimming - color RED.\r\n   /!\\  Expect strobe lights for a duration of 3 seconds.\r\n");
+	showDimmedLED(&trafficController, FOUR_LEDs_RED, 3.0F, RIDICULOUSLY_LARGE_DIMMING_AMOUNT, isDaytime);
+    // }
+	
+
 	
 	while(1)
 	{
@@ -770,17 +906,23 @@ int main(void)
 		if(*buttonsData != oldButtonsData)
 		{
 			oldButtonsData = *buttonsData;
-			xil_printf("buttonsData register: 0x%08x\r\n", *buttonsData);
+			// xil_printf("buttonsData register: 0x%08x\r\n", *buttonsData);
+			xil_printf("buttonsData register: ");
+			printLowest4Bits(*buttonsData);
+			xil_printf("\r\n");
 		}
 		if(*dipSwitchesData != oldDipSwitchesData)
 		{
 			oldDipSwitchesData = *dipSwitchesData;
-			xil_printf("dipSwitchesData register: 0x%08x\r\n", *dipSwitchesData);
+			// xil_printf("dipSwitchesData register: 0x%08x\r\n", *dipSwitchesData);
+			xil_printf("dipSwitchesData register: ");
+			printLowest4Bits(*dipSwitchesData);
+			xil_printf("\r\n");
 		}
 
 		// ==== Just for testing/fun. ====
-		// showYellowLEDs(&trafficController, 0.25);	// numSeconds
-		// showYellowLEDs(&trafficController, 25);		// numSeconds
+		// showYellowLEDs(&trafficController, 0.25F, isDaytime);	// numSeconds
+		// showYellowLEDs(&trafficController,   25F, isDaytime);	// numSeconds
 		// test__showDimmedLED(&trafficController);
 		
 		// Cycle through traffic light pattern
@@ -789,6 +931,7 @@ int main(void)
 			numTotalSecondsToBlink,
 			num_onANDoffTogether_BlinksPerSecond,
 			dimmingOffset,
+			isDaytime,
 			SHOW_RAVE_TRANSITIONS,
 			DEBUG_FSM,
 			DEBUG_LEVEL_TRANSITION_ASSERTIONS
